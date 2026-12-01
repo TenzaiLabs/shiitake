@@ -1310,18 +1310,6 @@ fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
-fn give_to_session_user(path: &Path, execute: &ExecuteFrame) -> Result<()> {
-    let Some(drop_to) = &execute.drop_to else {
-        return Ok(());
-    };
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    if unsafe { libc::chown(path.as_ptr(), drop_to.uid, drop_to.gid) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("chown stateful command file");
-    }
-    Ok(())
-}
-
 /// Source a script in the live Bash process. The braces run in the parent
 /// shell, so `cd` and `export` persist. Output is redirected to local files,
 /// tailed into the dispatch socket, and spooled by the server. The final
@@ -1337,15 +1325,15 @@ fn give_to_session_user(path: &Path, execute: &ExecuteFrame) -> Result<()> {
 async fn prepare_stateful_job(execute: &ExecuteFrame, root: &Path) -> Result<(String, Vec<u8>)> {
     let dir = capture::handle_dir(root, &execute.request_id);
     tokio::fs::create_dir_all(&dir).await?;
-    give_to_session_user(&dir, execute)?;
+    exec::give_to_session_user(&dir, execute)?;
     let script = dir.join("command.sh");
     tokio::fs::write(&script, &execute.command).await?;
-    give_to_session_user(&script, execute)?;
+    exec::give_to_session_user(&script, execute)?;
     let stdout = capture::stream_path(root, &execute.request_id, capture::Stream::Stdout);
     let stderr = capture::stream_path(root, &execute.request_id, capture::Stream::Stderr);
     for path in [&stdout, &stderr] {
         tokio::fs::File::create(path).await?;
-        give_to_session_user(path, execute)?;
+        exec::give_to_session_user(path, execute)?;
     }
     let cwd = dir.join("cwd");
     let env = dir.join("env");

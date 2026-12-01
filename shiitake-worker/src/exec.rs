@@ -1,4 +1,4 @@
-//! Spawn `bash -c <command>` in its own process group, redirecting the child's
+//! Spawn `bash <command file>` in its own process group, redirecting the child's
 //! stdout/stderr straight into per-stream capture files. The worker never
 //! copies output bytes — the kernel writes the child's fds to disk. Supports
 //! cancellation: the caller can flip a `watch::Receiver<bool>` to `true` to
@@ -47,9 +47,9 @@ pub async fn run(
 
     // Open the capture files as the worker uid, under the inherited umask, and
     // hand their fds to the child as stdout/stderr. The child writes through
-    // inherited fds, so it never needs — or learns — the capture path.
-    std::fs::create_dir_all(handle_dir(capture_root, &execute.request_id))
-        .context("create capture dir")?;
+    // inherited fds, never through the capture paths.
+    let dir = handle_dir(capture_root, &execute.request_id);
+    std::fs::create_dir_all(&dir).context("create capture dir")?;
     let stderr_path = stream_path(capture_root, &execute.request_id, Stream::Stderr);
     let stdout_file = std::fs::File::create(stream_path(
         capture_root,
@@ -59,9 +59,17 @@ pub async fn run(
     .context("create stdout capture file")?;
     let stderr_file = std::fs::File::create(&stderr_path).context("create stderr capture file")?;
 
+    // Bash reads the command from a file. With `bash -c <command>` the text is
+    // in the shell's own command line, so a `pkill -f` matching it kills that
+    // shell. The child sees this path in `$0` and in error messages. Only the
+    // file goes to the session user: the directory keeps the worker's owner
+    // and mode, so the child can traverse it but not write into it.
+    let script = dir.join("command.sh");
+    std::fs::write(&script, &execute.command).context("write command file")?;
+    give_to_session_user(&script, execute)?;
+
     let mut cmd = Command::new("bash");
-    cmd.arg("-c")
-        .arg(&execute.command)
+    cmd.arg(&script)
         .current_dir(&execute.working_dir)
         .env_clear()
         .envs(&env)
@@ -88,7 +96,7 @@ pub async fn run(
         });
     }
 
-    let mut child = cmd.spawn().context("spawn bash -c")?;
+    let mut child = cmd.spawn().context("spawn bash")?;
     let raw_pid = child.id().context("child has no pid")?;
     let pid = Pid::from_raw(i32::try_from(raw_pid).context("pid out of range for pid_t")?);
 
@@ -215,6 +223,19 @@ async fn reap(child: &mut Child) -> Option<std::process::ExitStatus> {
             None
         }
     }
+}
+
+/// Give a file the command will open to its `drop_to` uid and gid.
+pub(crate) fn give_to_session_user(path: &Path, execute: &ExecuteFrame) -> Result<()> {
+    let Some(drop_to) = &execute.drop_to else {
+        return Ok(());
+    };
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    if unsafe { libc::chown(path.as_ptr(), drop_to.uid, drop_to.gid) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("chown command file");
+    }
+    Ok(())
 }
 
 /// Apply a privilege-drop directive in the post-fork child. Safe to call
