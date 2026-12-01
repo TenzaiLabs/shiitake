@@ -508,6 +508,21 @@ async fn parallel_job_waits_for_an_earlier_stateful_job_and_inherits_its_state()
     assert_eq!(String::from_utf8_lossy(&stdout), "yes /\n");
 }
 
+#[tokio::test]
+async fn parallel_job_survives_pkill_of_text_in_its_own_command() {
+    let mut worker = start_session(|_| {}).await;
+    submit(
+        &mut worker.ws,
+        "pkill",
+        SessionCommandMode::Parallel,
+        "pkill -f shiitake-pkill-self-6f1c; echo after",
+    )
+    .await;
+    let (result, stdout) = result_of(&mut worker.ws, "pkill").await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&stdout), "after\n", "{result:?}");
+    assert_eq!(result.exit_code, Some(0));
+}
+
 /// Cancels a stateful command once it is running and returns its result and stdout.
 async fn cancelled(ws: &mut WebSocket, request_id: &str, command: &str) -> (ResultFrame, Vec<u8>) {
     submit(ws, request_id, SessionCommandMode::Stateful, command).await;
