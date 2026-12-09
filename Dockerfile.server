@@ -4,7 +4,7 @@
 # static musl binary so the runtime image can be a minimal Alpine.
 #
 # Build context is the repository root: `docker build -f Dockerfile.server .`
-FROM rust:1-slim-trixie@sha256:bce1476d4be4d78b83705bc5f428b86d640eeeea33e9dadafbc037b5703a53bf AS builder
+FROM rust:1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
 ARG TARGETARCH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends musl-tools \
@@ -25,7 +25,7 @@ RUN set -eux; \
 
 # The server makes outbound TLS calls to the Kubernetes API (container-OOM
 # detection) so it needs a CA bundle; it never executes user commands itself.
-FROM alpine:3.24@sha256:a2d49ea686c2adfe3c992e47dc3b5e7fa6e6b5055609400dc2acaeb241c829f4
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /out/shiitake-server /usr/local/bin/shiitake-server
 USER 65532:65532
